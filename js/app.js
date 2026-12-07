@@ -133,6 +133,13 @@
     return `${fmt(q, q % 1 ? 1 : 0)}${unit}${name}`;
   }
 
+  /* ---------- tema ---------- */
+  function applyTheme() {
+    const t = S.theme || 'light';
+    document.documentElement.dataset.theme = t;
+    const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = t === 'light' ? '#F3F5F1' : '#0A0E13';
+  }
+
   /* ---------- UI general ---------- */
   let TAB = 'hoy';
   let VIEWDATE = today();
@@ -583,102 +590,289 @@
     }
     return { slope, dWaist, dStr, comp, v };
   }
-  function lineChart(series, { h = 170, yfmt = (v) => fmt(v, 1), band } = {}) {
-    const all = series.flatMap((s) => s.pts);
-    if (all.length < 1) return `<div class="empty">Sin datos todavía.</div>`;
-    const W = 340, P = { l: 34, r: 10, t: 10, b: 22 };
+  /* ---------- gráficos ---------- */
+  function smoothPath(P) {
+    if (P.length < 2) return '';
+    let d = `M${P[0][0].toFixed(1)},${P[0][1].toFixed(1)}`;
+    for (let i = 0; i < P.length - 1; i++) {
+      const p0 = P[i - 1] || P[i], p1 = P[i], p2 = P[i + 1], p3 = P[i + 2] || p2;
+      const lo = Math.min(p1[1], p2[1]), hi = Math.max(p1[1], p2[1]);
+      const c1 = [p1[0] + (p2[0] - p0[0]) / 6, clamp(p1[1] + (p2[1] - p0[1]) / 6, lo, hi)];
+      const c2 = [p2[0] - (p3[0] - p1[0]) / 6, clamp(p2[1] - (p3[1] - p1[1]) / 6, lo, hi)];
+      d += ` C${c1[0].toFixed(1)},${c1[1].toFixed(1)} ${c2[0].toFixed(1)},${c2[1].toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+    }
+    return d;
+  }
+  let CHART_ID = 0;
+  function lineChart(series, { h = 180, yfmt = (v) => fmt(v, 1), from, area = false, ticks = 4, yMin, yMax, mini = false } = {}) {
+    const all = series.flatMap((s) => s.pts).filter((p) => !from || p.d >= from);
+    if (!all.length) return `<div class="empty">Sin datos todavía.</div>`;
+    const W = mini ? 200 : 340, P = mini ? { l: 4, r: 8, t: 8, b: 6 } : { l: 6, r: 34, t: 12, b: 24 };
     const xs = all.map((p) => parse(p.d).getTime()), ys = all.map((p) => p.y);
-    let x0 = Math.min(...xs), x1 = Math.max(...xs); if (x0 === x1) { x0 -= 864e5 * 3; x1 += 864e5 * 3; }
-    let y0 = Math.min(...ys), y1 = Math.max(...ys); const pad_ = Math.max((y1 - y0) * 0.15, 0.5); y0 -= pad_; y1 += pad_;
+    let x0 = from ? Math.min(parse(from).getTime(), ...xs) : Math.min(...xs), x1 = Math.max(...xs, parse(today()).getTime());
+    if (x1 - x0 < 864e5 * 6) x0 = x1 - 864e5 * 6;
+    let y0 = yMin ?? Math.min(...ys), y1 = yMax ?? Math.max(...ys);
+    if (yMin == null || yMax == null) { const pd = Math.max((y1 - y0) * 0.18, Math.abs(y1) * 0.01, 0.5); if (yMin == null) y0 -= pd; if (yMax == null) y1 += pd; }
     const X = (d) => P.l + (parse(d).getTime() - x0) / (x1 - x0) * (W - P.l - P.r);
     const Y = (v) => P.t + (1 - (v - y0) / (y1 - y0)) * (h - P.t - P.b);
-    let g = '';
-    for (let i = 0; i <= 3; i++) { const v = y0 + (y1 - y0) * i / 3, y = Y(v); g += `<line x1="${P.l}" x2="${W - P.r}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-dasharray="2 4"/><text x="${P.l - 6}" y="${y + 3}" text-anchor="end">${yfmt(v)}</text>`; }
-    const dA = ymd(new Date(x0)), dB = ymd(new Date(x1));
-    g += `<text x="${P.l}" y="${h - 6}">${short(dA)}</text><text x="${W - P.r}" y="${h - 6}" text-anchor="end">${short(dB)}</text>`;
-    for (const s of series) {
-      const pts = [...s.pts].sort((a, b) => (a.d < b.d ? -1 : 1));
-      if (s.line && pts.length > 1) g += `<path d="${pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.d).toFixed(1)},${Y(p.y).toFixed(1)}`).join('')}" fill="none" stroke="${s.color}" stroke-width="${s.w || 2.4}" stroke-linecap="round" stroke-linejoin="round"/>`;
-      if (s.dots) g += pts.map((p) => `<circle cx="${X(p.d).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="${s.r || 3}" fill="${s.color}" opacity="${s.op || 1}"/>`).join('');
-    }
-    return `<svg class="chart" viewBox="0 0 ${W} ${h}" role="img">${g}</svg>`;
+    const id = 'c' + (++CHART_ID);
+    let g = '', defs = '';
+    if (!mini) for (let i = 0; i <= 3; i++) { const v = y0 + (y1 - y0) * i / 3, y = Y(v); g += `<line x1="${P.l}" x2="${W - P.r}" y1="${y}" y2="${y}" class="gl"/><text x="${W - P.r + 6}" y="${y + 3}">${yfmt(v)}</text>`; }
+    if (!mini) for (let i = 0; i <= ticks; i++) { const t = x0 + (x1 - x0) * i / ticks, d = ymd(new Date(t)); const x = X(d); g += `<text x="${x}" y="${h - 6}" text-anchor="${i === 0 ? 'start' : i === ticks ? 'end' : 'middle'}">${short(d)}</text>`; }
+    series.forEach((s, si) => {
+      const pts = s.pts.filter((p) => !from || p.d >= from).sort((a, b) => (a.d < b.d ? -1 : 1)).map((p) => [X(p.d), Y(p.y)]);
+      if (!pts.length) return;
+      if (s.line !== false && pts.length > 1) {
+        const path = smoothPath(pts);
+        if (area || s.area) {
+          defs += `<linearGradient id="${id}g${si}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${s.color}" stop-opacity=".28"/><stop offset="1" stop-color="${s.color}" stop-opacity="0"/></linearGradient>`;
+          g += `<path d="${path} L${pts[pts.length - 1][0]},${h - P.b} L${pts[0][0]},${h - P.b} Z" fill="url(#${id}g${si})"/>`;
+        }
+        g += `<path d="${path}" fill="none" stroke="${s.color}" stroke-width="${s.w || 2.6}" stroke-linecap="round" opacity="${s.op ?? 1}"/>`;
+      }
+      if (s.dots || pts.length === 1) g += pts.map((p) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${s.r || 3}" fill="${s.color}" opacity="${s.dotOp ?? 1}"/>`).join('');
+      if (s.end && pts.length) { const p = pts[pts.length - 1]; g += `<circle cx="${p[0]}" cy="${p[1]}" r="5" fill="var(--card)" stroke="${s.color}" stroke-width="2.5"/>`; }
+    });
+    return `<svg class="chart" viewBox="0 0 ${W} ${h}" role="img"><defs>${defs}</defs>${g}</svg>`;
   }
+  function scoreRing(v, max, label, color, sub) {
+    const R = 46, C = 2 * Math.PI * R, pct = v == null ? 0 : clamp(v / max, 0, 1);
+    return `<div class="sring"><div class="lbl">${label}</div>
+      <div class="ringwrap"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="${R}" class="rbg" stroke-width="10" fill="none"/><circle cx="60" cy="60" r="${R}" stroke="${color}" stroke-width="10" fill="none" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct)}" transform="rotate(-90 60 60)" style="transition:stroke-dashoffset .8s"/></svg>
+      <div class="rv"><b style="color:${color}">${v == null ? '—' : fmt(v, 1)}</b><span>/${max}</span></div></div>
+      <div class="xs dim" style="text-align:center;margin-top:4px">${sub || ''}</div></div>`;
+  }
+
+  /* ---------- métricas de progreso ---------- */
+  const GROUPS = { Pecho: '#8B5CF6', Espalda: '#0EA5E9', Hombros: '#10B981', Piernas: '#F97316', 'Glúteos': '#F472B6', 'Bíceps': '#FBBF24', 'Tríceps': '#FB7185', Core: '#22D3EE' };
+  const GROUP_OF = { Pecho: 'Pecho', Espalda: 'Espalda', Hombros: 'Hombros', Piernas: 'Piernas', Femorales: 'Piernas', Pantorrillas: 'Piernas', 'Femorales y glúteos': 'Glúteos', 'Glúteos': 'Glúteos', 'Bíceps': 'Bíceps', 'Tríceps': 'Tríceps', Core: 'Core' };
+  const STD = { banca: 1.25, sentadilla: 1.5, militar: 0.8, remo: 1.1 }; // relación carga/peso de un nivel intermedio
+  function bfCategory(c) { if (c == null) return null; if (c < 10) return ['Muy definido', 'ok']; if (c < 14) return ['Atlético', 'ok']; if (c < 18) return ['Fitness', 'ok']; if (c < 25) return ['Promedio', 'mid']; return ['Alto', 'hi']; }
+  function weightAt(d) { const ws = [...S.weights].sort((a, b) => Math.abs(diffDays(a.d, d)) - Math.abs(diffDays(b.d, d))); return ws[0] ? ws[0].kg : null; }
+  function muscleScore(lean) {
+    if (!lean) return null;
+    const h = S.profile.height / 100;
+    const ffmi = lean / (h * h) + 6.1 * (1.8 - h);
+    return { ffmi, score: clamp(2 + (ffmi - 16) * (8 / 9), 0, 10) }; // 16 → 2 · 25 → 10
+  }
+  function strengthScore(to) {
+    const best = bestE1RM(addDays(to, -27), to);
+    const kg = weightAt(to);
+    const ks = Object.keys(best); if (!ks.length || !kg) return null;
+    return clamp(avg(ks.map((k) => best[k] / kg / STD[k])) * 8, 0, 10);
+  }
+  function consistencyScore(to) {
+    const dd = Array.from({ length: 14 }, (_, i) => addDays(to, -i));
+    const comp = avg(dd.map(compliance));
+    const ses = Object.keys(S.sessions).filter((d) => d > addDays(to, -14) && d <= to && S.sessions[d].done).length;
+    const any = dd.some((d) => S.days[d]) || ses;
+    if (!any) return null;
+    return clamp((comp * 0.5 + Math.min(ses / 10, 1) * 0.5) * 10, 0, 10);
+  }
+  function weeklySets() {
+    const out = {}; // semana → grupo → series
+    for (const [d, s] of Object.entries(S.sessions)) {
+      const w = monday(d);
+      for (const [kk, arr] of Object.entries(s.sets || {})) {
+        const E = EX[kk.split('|')[0]]; if (!E) continue;
+        const g = GROUP_OF[E.m] || 'Core';
+        const n = arr.filter((x) => x.done).length; if (!n) continue;
+        ((out[w] ||= {})[g] = ((out[w] || {})[g] || 0) + n);
+      }
+    }
+    return out;
+  }
+  function scoreHistory() {
+    const td = today(), weeks = [];
+    let w = monday(addDays(td, -7 * 25));
+    while (w <= td) { weeks.push(w); w = addDays(w, 7); }
+    const mus = [], str = [], con = [];
+    for (const wk of weeks) {
+      const end = addDays(wk, 6) > td ? td : addDays(wk, 6);
+      const mz = S.measures.filter((m) => m.d <= end && m.waist && m.neck).sort((a, b) => (a.d < b.d ? 1 : -1))[0];
+      if (mz && diffDays(mz.d, end) < 21) { const bf = bodyFat(mz, weightAt(mz.d)); const ms_ = bf && muscleScore(bf.lean); if (ms_) mus.push({ d: end, y: ms_.score }); }
+      const ss = strengthScore(end); if (ss != null) str.push({ d: end, y: ss });
+      const cs = consistencyScore(end); if (cs != null) con.push({ d: end, y: cs });
+    }
+    return { mus, str, con };
+  }
+  const RANGES = [['1m', '1 mes', 30], ['3m', '3 meses', 91], ['6m', '6 meses', 182]];
+  let PRANGE = '3m';
+  let PGROUPS = null;
+  const rangeFrom = () => addDays(today(), -RANGES.find((r) => r[0] === PRANGE)[2]);
+  const rangeChips = () => `<div class="seg sm">${RANGES.map(([k]) => `<button class="${PRANGE === k ? 'on' : ''}" data-act="prange" data-v="${k}">${k.replace('m', ' mes')}${k === '1m' ? '' : 'es'}</button>`).join('')}</div>`;
+
+  /* ---------- PROGRESO ---------- */
   function renderProgreso() {
-    header('Recomposición', 'Progreso', { icon: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>', act: 'add-measure', label: 'Registrar medidas' });
-    const subs = [['resumen', 'Resumen'], ['grasa', '% de grasa'], ['fotos', 'Fotos'], ['semanal', 'Semanal']];
-    let html = `<div class="chips" style="margin-bottom:12px">${subs.map(([k, n]) => `<button class="chip ${PROGSUB === k ? 'on' : ''}" data-act="progsub" data-v="${k}">${n}</button>`).join('')}</div>`;
+    header('Recomposición', 'Tu progreso.', { icon: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>', act: 'add-measure', label: 'Registrar medidas' });
+    const subs = [['resumen', 'Resumen'], ['tendencias', 'Tendencias'], ['records', 'Récords'], ['fotos', 'Fotos'], ['semanal', 'Semanal']];
+    let html = `<div class="seg" style="margin-bottom:14px">${subs.map(([k, n]) => `<button class="${PROGSUB === k ? 'on' : ''}" data-act="progsub" data-v="${k}">${n}</button>`).join('')}</div>`;
     if (PROGSUB === 'resumen') html += progResumen();
-    if (PROGSUB === 'grasa') html += progGrasa();
+    if (PROGSUB === 'tendencias') html += progTendencias();
+    if (PROGSUB === 'records') html += progRecords();
     if (PROGSUB === 'fotos') { html += `<div id="photos-wrap"><div class="empty">Cargando fotos…</div></div>`; view.innerHTML = html; renderPhotos(); return; }
     if (PROGSUB === 'semanal') html += progSemanal();
     view.innerHTML = html;
+    if (PROGSUB === 'resumen') loadHeroPhoto();
+  }
+  async function loadHeroPhoto() {
+    const box = $('#hero-photo'); if (!box) return;
+    try {
+      const list = (await photosAll()).sort((a, b) => (a.d < b.d ? 1 : -1));
+      const p = list.find((x) => x.view === 'Frente') || list[0];
+      if (!p) return;
+      const u = URL.createObjectURL(p.blob); PHOTO_URLS.push(u);
+      const days = diffDays(p.d, today());
+      box.innerHTML = `<img src="${u}" alt="Foto de frente"><span class="ph-tag">${days === 0 ? 'Hoy' : `Hace ${days} d`}</span>`;
+      box.classList.add('has');
+    } catch (e) { /* sin fotos */ }
   }
   function progResumen() {
-    const ww = weeklyWeights(), cur = ww[ww.length - 1], prev = ww[ww.length - 2];
     const lm = latestMeasure(), lw = latestWeight();
     const bf = bodyFat(lm, lw && lw.kg);
+    const cat = bf && bfCategory(bf.center);
+    const mus = bf && muscleScore(bf.lean);
+    const td = today();
+    const str = strengthScore(td), con = consistencyScore(td);
     const A = analysis();
-    const wk = monday(today());
-    const sessionsWeek = Object.keys(S.sessions).filter((d) => d >= wk && S.sessions[d].done).length;
+    const conf = bf && bf.nv != null && lm.visual ? (Math.abs(bf.nv - lm.visual) <= 2 ? 'alta' : 'media') : 'media';
+    const pos = (v) => clamp(v / 50 * 100, 0, 100);
+    const ww = weeklyWeights(), cur = ww[ww.length - 1], prev = ww[ww.length - 2];
     const dW = cur && prev ? cur.avg - prev.avg : null;
     const mzs = S.measures.filter((m) => m.waist).sort((a, b) => (a.d < b.d ? -1 : 1));
     const dWaist = mzs.length > 1 ? mzs[mzs.length - 1].waist - mzs[0].waist : null;
-    const liftPts = KEY_LIFTS.map((k, i) => {
-      const pts = [];
-      for (const d of Object.keys(S.sessions).sort()) { let best = 0; for (const [kk, arr] of Object.entries(S.sessions[d].sets || {})) if (kk.split('|')[0] === k) for (const x of arr) if (x.done && x.kg && x.reps) best = Math.max(best, x.kg * (1 + x.reps / 30)); if (best) pts.push({ d, y: best }); }
-      return { pts, color: ['#7AB8FF', '#7CF5B0', '#FFB86B', '#C9A7FF'][i], line: true, dots: true, name: EX[k].n };
-    });
+    const from = rangeFrom();
     return `
-      <div class="verdict ${A.v.cls}"><div class="lt">${A.v.lt}</div><h3>${A.v.h}</h3><p>${A.v.p}</p></div>
-      <div class="grid2">
-        <div class="stat"><div class="k">Peso promedio · semana</div><div class="v num">${cur ? fmt(cur.avg, 1) : '—'}<small> kg</small></div><div class="d ${dW == null ? 'flat' : dW < 0 ? 'down' : 'up'}">${dW == null ? `${cur ? cur.n + (cur.n === 1 ? ' pesaje' : ' pesajes') : 'Registrá tu peso'}` : `${dW > 0 ? '+' : ''}${fmt(dW, 1)} kg vs semana anterior`}</div></div>
-        <div class="stat"><div class="k">Cintura</div><div class="v num">${lm && lm.waist ? fmt(lm.waist, 1) : '—'}<small> cm</small></div><div class="d ${dWaist == null ? 'flat' : dWaist < 0 ? 'down' : 'up'}">${dWaist == null ? (lm ? short(lm.d) : '') : `${dWaist > 0 ? '+' : ''}${fmt(dWaist, 1)} cm desde el inicio`}</div></div>
-        <div class="stat"><div class="k">% de grasa estimado</div><div class="v num">${bf && bf.lo != null ? `${bf.lo}–${bf.hi}` : '—'}<small> %</small></div><div class="d dim">${bf && bf.lean ? `Masa magra ≈ ${fmt(bf.lean, 1)} kg` : 'Cargá cintura y cuello'}</div></div>
-        <div class="stat"><div class="k">Entrenos esta semana</div><div class="v num">${sessionsWeek}<small> / 5</small></div><div class="d dim">${A.comp != null ? `Cumplimiento 14 días: ${fmt(A.comp)}%` : 'Marcá tus comidas en Hoy'}</div></div>
+      <div class="pgrid">
+        <button class="photo-hero" id="hero-photo" data-act="progsub" data-v="fotos"><div class="ph-empty"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span>Agregá tu foto de frente</span></div></button>
+        <div class="pcol">
+          <div class="pcard"><div class="k">Grasa corporal</div><div class="big num">${bf && bf.center != null ? fmt(bf.center, 1) : '—'}<small>%</small></div>${cat ? `<span class="badge ${cat[1]}">${cat[0]}</span>` : ''}</div>
+          <div class="pcard"><div class="k">Músculo</div><div class="big num">${mus ? fmt(mus.score, 1) : '—'}<small>/10</small></div>${mus ? `<span class="badge ok">FFMI ${fmt(mus.ffmi, 1)}</span>` : ''}</div>
+        </div>
       </div>
-      <div class="card" style="margin-top:12px"><h2>Peso <span class="dim xs">puntos: diario · línea: promedio semanal</span></h2>
-        ${lineChart([{ pts: S.weights.map((w) => ({ d: w.d, y: w.kg })), color: '#7AB8FF', dots: true, op: 0.45 }, { pts: ww.map((w) => ({ d: w.md, y: w.avg })), color: '#7CF5B0', line: true, dots: true, r: 3.5 }])}</div>
-      <div class="card"><h2>Cintura (cm)</h2>${lineChart([{ pts: mzs.map((m) => ({ d: m.d, y: m.waist })), color: '#FFB86B', line: true, dots: true }])}</div>
-      <div class="card"><h2>Fuerza · 1RM estimado (kg)</h2>${liftPts.some((s) => s.pts.length) ? lineChart(liftPts.filter((s) => s.pts.length), { yfmt: (v) => fmt(v) }) : '<div class="empty">Registrá series en Entreno para ver tu fuerza.</div>'}
-        <div class="legend">${liftPts.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name.split(' con')[0])}</span>`).join('')}</div></div>
-      <div class="card"><h2>Registros <button class="link" data-act="add-measure">＋ Agregar</button></h2>
-        <div class="list">${[...S.weights.map((w) => ({ d: w.d, t: `Peso: ${fmt(w.kg, 1)} kg`, kind: 'w' })), ...S.measures.map((m) => ({ d: m.d, t: `Cintura ${m.waist ?? '—'} · cuello ${m.neck ?? '—'}${m.hip ? ' · cadera ' + m.hip : ''}${m.visual ? ' · visual ' + m.visual + '%' : ''}`, kind: 'm' }))].sort((a, b) => (a.d < b.d ? 1 : -1)).slice(0, 12).map((r) => `<div class="li small"><span class="dim num" style="width:62px">${short(r.d)}</span><span class="grow">${esc(r.t)}</span><button class="x" data-act="del-rec" data-kind="${r.kind}" data-d="${r.d}">×</button></div>`).join('')}</div></div>`;
+      ${bf && bf.lo != null ? `<div class="pcard center">
+        <div class="k" style="text-align:center">Rango estimado de grasa corporal</div>
+        <div class="big2 num">${bf.lo}% – ${bf.hi}%</div>
+        <div class="gauge"><div class="gbar"></div><div class="grange" style="left:${pos(bf.lo)}%;width:${pos(bf.hi) - pos(bf.lo)}%"></div><div class="gpin" style="left:${pos(bf.center)}%"></div></div>
+        <div class="gl3"><span>BAJO<br><small>0%</small></span><span>MEDIO</span><span style="text-align:right">ALTO<br><small>50%</small></span></div>
+        <span class="badge ok" style="margin-top:6px">🛡 Confianza ${conf}</span>
+      </div>` : ''}
+      <div class="grid3 rings">
+        ${scoreRing(mus ? mus.score : null, 10, 'Músculo', '#22C55E', mus ? 'masa magra' : 'cargá medidas')}
+        ${scoreRing(str, 10, 'Fuerza', '#3B82F6', str != null ? 'vs tu peso' : 'registrá series')}
+        ${scoreRing(con, 10, 'Constancia', '#A855F7', con != null ? 'últimos 14 días' : 'marcá comidas')}
+      </div>
+      <div class="verdict ${A.v.cls}"><div class="lt">${A.v.lt}</div><h3>${A.v.h}</h3><p>${A.v.p}</p></div>
+      <div class="pcard">
+        <div class="row between wrap"><h2 class="ch">Peso</h2>${rangeChips()}</div>
+        <div class="row" style="gap:18px;margin:2px 0 6px"><div><div class="xs dim">Promedio semanal</div><b class="num" style="font-size:22px">${cur ? fmt(cur.avg, 1) : '—'} <small class="dim">kg</small></b></div>
+        <div><div class="xs dim">vs semana anterior</div><b class="num ${dW == null ? 'flat' : dW < 0 ? 'down' : 'up'}" style="font-size:16px">${dW == null ? '—' : (dW > 0 ? '+' : '') + fmt(dW, 1) + ' kg'}</b></div></div>
+        ${lineChart([{ pts: S.weights.map((w) => ({ d: w.d, y: w.kg })), color: '#94A3B8', line: false, dots: true, dotOp: 0.5 }, { pts: ww.map((w) => ({ d: w.md, y: w.avg })), color: '#22C55E', area: true, end: true }], { from })}
+        <div class="legend"><span><i style="background:#94A3B8"></i>Pesaje diario</span><span><i style="background:#22C55E"></i>Promedio semanal</span></div>
+      </div>
+      <div class="pcard">
+        <div class="row between wrap"><h2 class="ch">Cintura</h2><b class="num ${dWaist == null ? 'flat' : dWaist < 0 ? 'down' : 'up'}">${dWaist == null ? (mzs.length ? fmt(mzs[mzs.length - 1].waist, 1) + ' cm' : '—') : (dWaist > 0 ? '+' : '') + fmt(dWaist, 1) + ' cm'}</b></div>
+        ${lineChart([{ pts: mzs.map((m) => ({ d: m.d, y: m.waist })), color: '#F97316', area: true, end: true, dots: true }], { from })}
+      </div>
+      ${bf && bf.lo != null ? detalles(bf, lm, lw.kg) : `<div class="pcard"><div class="empty">Cargá peso, cintura y cuello con el botón ＋ para ver tu % de grasa.</div></div>`}
+      <div class="pcard"><div class="row between wrap"><h2 class="ch">Registros</h2><button class="link" data-act="add-measure">＋ Agregar</button></div>
+        <div class="list">${[...S.weights.map((w) => ({ d: w.d, t: `Peso: ${fmt(w.kg, 1)} kg`, kind: 'w' })), ...S.measures.map((m) => ({ d: m.d, t: `Cintura ${m.waist ?? '—'} · cuello ${m.neck ?? '—'}${m.hip ? ' · cadera ' + m.hip : ''}${m.visual ? ' · visual ' + m.visual + '%' : ''}`, kind: 'm' }))].sort((a, b) => (a.d < b.d ? 1 : -1)).slice(0, 10).map((r) => `<div class="li small"><span class="dim num" style="width:62px">${short(r.d)}</span><span class="grow">${esc(r.t)}</span><button class="x" data-act="del-rec" data-kind="${r.kind}" data-d="${r.d}">×</button></div>`).join('')}</div></div>`;
   }
-  function progGrasa() {
-    const lm = latestMeasure(), lw = latestWeight();
-    const kg = lw ? lw.kg : null;
-    const bf = bodyFat(lm, kg);
-    if (!bf || !lm) return `<div class="card"><div class="empty">Cargá peso, cintura y cuello con el botón ＋.</div></div>`;
+  function detalles(bf, lm, kg) {
     const P = S.profile;
     const mif = 10 * kg + 6.25 * P.height - 5 * P.age + 5;
-    const kat = bf.lean ? 370 + 21.6 * bf.lean : null;
-    const bmr = avg([mif, kat].filter(Boolean));
+    const kat = 370 + 21.6 * bf.lean;
+    const bmr = avg([mif, kat]);
     const A = analysis();
     const planAvg = (S.targets.A.k * 3 + S.targets.B.k * 2 + S.targets.C.k * 2) / 7;
     const real = A.slope != null ? planAvg - A.slope * 7700 / 7 : null;
-    const goals = [18, 15, 13].map((g) => [g, bf.lean ? bf.lean / (1 - g / 100) : null]);
-    return `
-      <div class="card"><div class="eyebrow">Con datos del ${short(lm.d)} · ${fmt(kg, 1)} kg</div>
-        <div class="row" style="align-items:flex-end;gap:6px;margin:6px 0 2px"><span style="font-size:44px;font-weight:800;letter-spacing:-.03em" class="num">${bf.lo != null ? `${bf.lo}–${bf.hi}` : '—'}</span><span class="muted b" style="margin-bottom:10px">% de grasa</span></div>
-        <div class="muted small">Rango probable. Las fórmulas tienen ±3 puntos de error; por eso no se da un número exacto.</div></div>
-      <div class="card"><h2>Métodos</h2><table class="t">
+    const goals = [18, 15, 13].map((g) => [g, bf.lean / (1 - g / 100)]);
+    return `<details class="pcard det"><summary><h2 class="ch">Detalles del cálculo</h2><span class="dim xs">métodos, metas y calorías</span></summary>
+      <table class="t" style="margin-top:8px">
         <tr><th>Método</th><th class="n">Resultado</th></tr>
         <tr><td>US Navy (cintura y cuello)</td><td class="n">${bf.nv != null ? fmt(bf.nv, 1) + '%' : '—'}</td></tr>
         <tr><td>Estimación visual (fotos)</td><td class="n">${lm.visual ? lm.visual + '%' : '—'}</td></tr>
         <tr><td>Relative Fat Mass <span class="dim xs">(da de más si entrenás fuerza)</span></td><td class="n">${bf.rfm != null ? fmt(bf.rfm, 1) + '%' : '—'}</td></tr>
         <tr><td>Cintura / altura <span class="dim xs">(ideal &lt; 0,50)</span></td><td class="n">${bf.whtr != null ? fmt(bf.whtr, 3) : '—'}</td></tr>
-        <tr><td>IMC <span class="dim xs">(solo referencia)</span></td><td class="n">${fmt(bf.bmi, 1)}</td></tr></table>
-        <p class="xs dim" style="margin-bottom:0">El rango combina US Navy y la estimación visual cuando la cargás.</p></div>
-      ${bf.lean ? `<div class="grid2"><div class="stat"><div class="k">Masa grasa</div><div class="v num">${fmt(bf.fat, 1)}<small> kg</small></div></div><div class="stat"><div class="k">Masa libre de grasa</div><div class="v num">${fmt(bf.lean, 1)}<small> kg</small></div></div></div>
-      <div class="card" style="margin-top:12px"><h2>Metas (manteniendo tu masa magra)</h2><table class="t"><tr><th>Meta</th><th class="n">Peso aprox.</th><th class="n">Grasa a perder</th></tr>
-        ${goals.map(([g, w]) => `<tr><td>~${g}%</td><td class="n">${fmt(w, 1)} kg</td><td class="n">${w && w < kg ? fmt(kg - w, 1) + ' kg' : 'logrado'}</td></tr>`).join('')}</table>
-        <p class="xs dim" style="margin-bottom:0">Si ganás músculo en el camino, cada meta se alcanza con 1–3 kg más de peso.</p></div>` : ''}
-      <div class="card"><h2>Calorías</h2><div class="list small">
+        <tr><td>IMC <span class="dim xs">(solo referencia)</span></td><td class="n">${fmt(bf.bmi, 1)}</td></tr>
+        <tr><td>Masa grasa / masa magra</td><td class="n">${fmt(bf.fat, 1)} / ${fmt(bf.lean, 1)} kg</td></tr></table>
+      <h3>Metas (manteniendo tu masa magra)</h3>
+      <table class="t"><tr><th>Meta</th><th class="n">Peso aprox.</th><th class="n">Grasa a perder</th></tr>
+        ${goals.map(([g, w]) => `<tr><td>~${g}%</td><td class="n">${fmt(w, 1)} kg</td><td class="n">${w < kg ? fmt(kg - w, 1) + ' kg' : 'logrado'}</td></tr>`).join('')}</table>
+      <h3>Calorías</h3>
+      <div class="list small">
         <div class="li"><span class="grow">Metabolismo basal</span><b class="num">${fmt(bmr)} kcal</b></div>
         <div class="li"><span class="grow">Mantenimiento por fórmula</span><b class="num">${fmt(Math.round(bmr * 1.5 / 50) * 50)}–${fmt(Math.round(bmr * 1.6 / 50) * 50)} kcal</b></div>
-        <div class="li"><span class="grow">Mantenimiento según tu peso real</span><b class="num">${real ? fmt(Math.round(real / 10) * 10) + ' kcal' : '—'}</b></div>
+        <div class="li"><span class="grow">Mantenimiento según tu peso real</span><b class="num">${real ? fmt(Math.round(real / 10) * 10) + ' kcal' : 'en 2 semanas'}</b></div>
         <div class="li"><span class="grow">Promedio del plan</span><b class="num">${fmt(Math.round(planAvg / 10) * 10)} kcal</b></div></div>
-        ${real ? '' : '<p class="xs dim" style="margin-bottom:0">El mantenimiento real aparece cuando tengas 2 semanas de pesajes.</p>'}</div>`;
+      <p class="xs dim" style="margin:8px 0 0">El rango combina US Navy y la estimación visual. Músculo = índice de masa libre de grasa (FFMI): 16 → 2/10, 20 → 5,6/10, 25 → 10/10. Fuerza = tus mejores marcas comparadas con tu peso y un nivel intermedio. Constancia = comidas cumplidas y entrenos de los últimos 14 días.</p>
+    </details>`;
+  }
+  function progTendencias() {
+    const from = rangeFrom();
+    const ws = weeklySets();
+    if (!PGROUPS) PGROUPS = Object.keys(GROUPS).filter((g) => g !== 'Glúteos' && g !== 'Core');
+    const series = Object.keys(GROUPS).filter((g) => PGROUPS.includes(g)).map((g) => ({ pts: Object.keys(ws).filter((w) => w < monday(today())).sort().map((w) => ({ d: addDays(w, 3), y: ws[w][g] || 0 })), color: GROUPS[g], end: true }));
+    const H = scoreHistory();
+    const last4 = Array.from({ length: 4 }, (_, i) => monday(addDays(today(), -7 * i)));
+    const vol = Object.keys(GROUPS).map((g) => [g, avg(last4.map((w) => (ws[w] && ws[w][g]) || 0))]);
+    const vmax = Math.max(20, ...vol.map((x) => x[1]));
+    const lastV = (a) => (a.length ? a[a.length - 1].y : null);
+    return `
+      <div class="pcard"><div class="row between wrap"><h2 class="ch">Equilibrio muscular</h2>${rangeChips()}</div>
+        <div class="xs dim" style="margin:-2px 0 8px">Series efectivas por semana de cada grupo muscular (semanas completas)</div>
+        <div class="gchips">${Object.keys(GROUPS).map((g) => `<button class="gchip ${PGROUPS.includes(g) ? 'on' : ''}" style="--gc:${GROUPS[g]}" data-act="pgroup" data-v="${g}"><i></i>${g}</button>`).join('')}</div>
+        ${Object.keys(ws).some((w) => w < monday(today())) ? lineChart(series, { from, yfmt: (v) => fmt(v), yMin: 0 }) : '<div class="empty">Registrá tus series en Entreno. Al cerrar la primera semana vas a ver cuánto trabaja cada grupo muscular.</div>'}
+      </div>
+      <div class="pcard"><h2 class="ch">Volumen de las últimas 4 semanas</h2>
+        <div class="xs dim" style="margin:-2px 0 10px">Promedio de series por semana · franja verde: 10–20 series, rango recomendado para crecer</div>
+        ${vol.map(([g, v]) => `<div class="vrow"><span>${g}</span><div class="vtrack"><div class="vzone" style="left:${10 / vmax * 100}%;width:${10 / vmax * 100}%"></div><div class="vfill" style="width:${clamp(v / vmax * 100, 0, 100)}%;background:${GROUPS[g]}"></div></div><b class="num">${fmt(v, v % 1 ? 1 : 0)}</b></div>`).join('')}
+      </div>
+      <div class="pcard"><div class="row between wrap"><h2 class="ch">Tendencias de puntuación</h2>${rangeChips()}</div>
+        <div class="legend" style="margin:0 0 6px"><span><i style="background:#22C55E"></i>Músculo</span><span><i style="background:#3B82F6"></i>Fuerza</span><span><i style="background:#A855F7"></i>Constancia</span></div>
+        ${H.mus.length + H.str.length + H.con.length ? lineChart([{ pts: H.mus, color: '#22C55E', end: true }, { pts: H.str, color: '#3B82F6', end: true }, { pts: H.con, color: '#A855F7', end: true }], { from, yMin: 0, yMax: 10, yfmt: (v) => fmt(v, 1) }) : '<div class="empty">Se va a llenar a medida que registres medidas, entrenos y comidas.</div>'}
+        <div class="grid3" style="margin-top:10px;text-align:center">
+          <div><div class="big3" style="color:#22C55E">${lastV(H.mus) != null ? fmt(lastV(H.mus), 1) : '—'}</div><div class="xs dim">MÚSCULO</div></div>
+          <div><div class="big3" style="color:#3B82F6">${lastV(H.str) != null ? fmt(lastV(H.str), 1) : '—'}</div><div class="xs dim">FUERZA</div></div>
+          <div><div class="big3" style="color:#A855F7">${lastV(H.con) != null ? fmt(lastV(H.con), 1) : '—'}</div><div class="xs dim">CONSTANCIA</div></div>
+        </div></div>`;
+  }
+  function progRecords() {
+    const best = {};
+    const series = {};
+    for (const d of Object.keys(S.sessions).sort()) {
+      for (const [kk, arr] of Object.entries(S.sessions[d].sets || {})) {
+        const k = kk.split('|')[0]; const E = EX[k]; if (!E) continue;
+        let dayBest = 0;
+        for (const x of arr) {
+          if (!x.done || !x.reps) continue;
+          const e = E.t === 'wr' && x.kg ? x.kg * (1 + x.reps / 30) : 0;
+          const b = (best[k] ||= { e: 0, kg: 0, reps: 0, d: null, maxReps: 0 });
+          if (e > b.e) Object.assign(b, { e, kg: x.kg, reps: x.reps, d });
+          if (x.reps > b.maxReps) b.maxReps = x.reps;
+          dayBest = Math.max(dayBest, e);
+        }
+        if (dayBest) (series[k] ||= []).push({ d, y: dayBest });
+      }
+    }
+    const keys = KEY_LIFTS.concat(Object.keys(best).filter((k) => !KEY_LIFTS.includes(k)));
+    const card = (k) => {
+      const b = best[k], E = EX[k], s = series[k] || [];
+      const first = s[0], last = s[s.length - 1];
+      const delta = first && last && s.length > 1 ? (last.y - first.y) / first.y * 100 : null;
+      return `<div class="pcard rec"><div class="row between"><div><div class="k">${esc(E.m)}</div><b>${esc(E.n)}</b></div>${delta != null ? `<span class="badge ${delta >= 0 ? 'ok' : 'hi'}">${delta >= 0 ? '+' : ''}${fmt(delta, 0)}%</span>` : ''}</div>
+        <div class="row" style="align-items:flex-end;gap:14px;margin-top:6px"><div><div class="big num">${b && b.e ? fmt(b.e, 1) : '—'}<small> kg</small></div><div class="xs dim">${b && b.e ? `1RM estimado · ${b.kg} kg × ${b.reps} · ${short(b.d)}` : (b ? `Máx. ${b.maxReps} repeticiones` : 'Sin registros')}</div></div>
+        <div class="sp">${s.length > 1 ? lineChart([{ pts: s, color: '#22C55E', area: true, end: true }], { h: 80, mini: true }) : ''}</div></div></div>`;
+    };
+    const sessions = Object.keys(S.sessions).filter((d) => S.sessions[d].done).length;
+    const totalSets = Object.values(S.sessions).reduce((a, s) => a + Object.values(s.sets || {}).flat().filter((x) => x.done).length, 0);
+    const cardioMin = Object.values(S.sessions).reduce((a, s) => a + Object.values(s.cardio || {}).reduce((x, c) => x + (+c.min || 0), 0), 0);
+    return `<div class="grid3" style="margin-bottom:12px">
+        <div class="pcard center"><div class="big3">${sessions}</div><div class="xs dim">ENTRENOS</div></div>
+        <div class="pcard center"><div class="big3">${totalSets}</div><div class="xs dim">SERIES</div></div>
+        <div class="pcard center"><div class="big3">${fmt(cardioMin)}</div><div class="xs dim">MIN CARDIO</div></div></div>
+      ${keys.map(card).join('')}
+      <button class="btn block" data-act="train-history">Ver todas las sesiones</button>`;
   }
   function progSemanal() {
     const td = today();
@@ -760,6 +954,7 @@
     header('Configuración', 'Más');
     const P = S.profile, T = S.targets;
     view.innerHTML = `
+      <div class="card"><h2>Apariencia</h2><div class="seg">${[['light', 'Claro'], ['dark', 'Oscuro']].map(([k, n]) => `<button class="${(S.theme || 'light') === k ? 'on' : ''}" data-act="theme" data-v="${k}">${n}</button>`).join('')}</div></div>
       <div class="card"><h2>Perfil</h2><div class="grid3">
         <div class="field"><label>Edad</label><input type="number" data-bind="p-age" value="${P.age}"></div>
         <div class="field"><label>Altura (cm)</label><input type="number" data-bind="p-height" value="${P.height}"></div>
@@ -834,6 +1029,9 @@
       case 'finish-train': { const s = sessionFor(today(), ENT_R); s.done = !s.done; save(); stopTimer(); render(); if (s.done) toast('¡Buen entreno! 💪'); break; }
       case 'train-history': trainHistory(); break;
       case 'progsub': PROGSUB = v; render(); break;
+      case 'prange': PRANGE = v; render(); break;
+      case 'pgroup': PGROUPS = PGROUPS.includes(v) ? PGROUPS.filter((g) => g !== v) : PGROUPS.concat(v); render(); break;
+      case 'theme': S.theme = v; applyTheme(); save(); render(); break;
       case 'add-measure': {
         const lm = latestMeasure();
         openSheet(`<h2>Registrar medidas</h2><p class="small muted" style="margin:2px 0 12px">A la mañana, en ayunas. La cintura a la altura del ombligo, al final de una exhalación normal y sin meter panza.</p>
@@ -900,6 +1098,7 @@
   let lastDay = today();
   document.addEventListener('visibilitychange', () => { if (!document.hidden && today() !== lastDay) { if (VIEWDATE === lastDay) VIEWDATE = today(); lastDay = today(); render(); } });
 
+  applyTheme();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   render();
 })();
